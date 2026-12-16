@@ -23,13 +23,26 @@ quote API to run (unlike off-chain RFQ).
 
 **Supported chains.** Prop AMMs can be listed on both chains the router runs on:
 
-| Chain | Chain id | `RialtoRouter` (the `msg.sender` / `to` you will see) |
+| Chain | Chain id | Rialto router registry |
 | --- | --- | --- |
-| Arbitrum One | `42161` | `0xCc60366eA017B4eeCC8c783fEe74858608d97FB8` |
-| Robinhood Chain | `4663` | `0x0bAA5C5De5EcfA2bc654aBb829D60adbd0EA172A` |
+| Arbitrum One | `42161` | `0x71A120BaECEF5005a7c6a6B401F9CEd48425E1e8` |
+| Robinhood Chain | `4663` | `0x71a120CbBf3Ce7cD910a3c50fF77aFc62735687E` |
 
-The interface, settlement flow and onboarding are identical on both. Deploy on one
-or both; each deployment is listed and allowlisted separately on its chain.
+The `RialtoRouter` address (the `msg.sender` / `to` you will see) can change when
+we upgrade, so don't hardcode it. Read it from the registry on that chain:
+
+```solidity
+// featureId 2 = the router that settles swaps
+address current = IRialtoRouterRegistry(registry).ownerOf(2);
+address staged  = IRialtoRouterRegistry(registry).next(2);   // zero when no upgrade is staged
+```
+
+`next` is set before an upgrade goes live, so you can allowlist or price for the
+staged router ahead of time. `getFeature(2)` returns `(previous, current, next, paused)`
+in one call.
+
+The interface, settlement flow and onboarding are identical on both chains. Deploy
+on one or both; each deployment is listed and allowlisted separately on its chain.
 
 ---
 
@@ -121,8 +134,9 @@ Requirements:
   `block.coinbase` or contracts you don't control. Quotes that are a pure function
   of on-chain state are the fastest for us to verify and list.
 - **Caller-aware pricing.** If your price depends on the caller (allowlists, tiers),
-  price for the `RialtoRouter` address of that chain (see §1). Settlement always
-  comes from that address, and we quote as that caller.
+  price for the current `RialtoRouter` of that chain, read from the registry (see
+  §1), and also for the staged `next` one when set. Settlement always comes from the
+  current router, and we quote as that caller.
 - **Compact state, visible updates.** Keep the state `getAmountOut` reads small and
   stable in layout, and update prices through on-chain transactions (for example
   an updater calling `setPrices(...)`) rather than in ways we can't observe. Emit an
