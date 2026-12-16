@@ -21,6 +21,16 @@ The model is an **on-chain, batch-sampleable quote** plus an **atomic settlement
 entrypoint** — everything stays on-chain and trustless, with no signing service or
 quote API to run (unlike off-chain RFQ).
 
+**Supported chains.** Prop AMMs can be listed on both chains the router runs on:
+
+| Chain | Chain id | `RialtoRouter` (the `msg.sender` / `to` you will see) |
+| --- | --- | --- |
+| Arbitrum One | `42161` | `0xCc60366eA017B4eeCC8c783fEe74858608d97FB8` |
+| Robinhood Chain | `4663` | `0x0bAA5C5De5EcfA2bc654aBb829D60adbd0EA172A` |
+
+The interface, settlement flow and onboarding are identical on both. Deploy on one
+or both; each deployment is listed and allowlisted separately on its chain.
+
 ---
 
 ## 2. What you implement
@@ -104,6 +114,20 @@ Requirements:
   swaps to agree — don't quote more favorably than you intend to fill. Quote your
   *currently executable* price; if it's oracle-driven, make sure the oracle you
   quote from is the one you settle against.
+- **Deterministic from on-chain state.** For a given block, `getAmountOut` should
+  return the same answer every time it is called. Derive it only from your
+  contract's storage, your oracle's on-chain state and `block.timestamp` /
+  `block.number`. Don't depend on off-chain signatures, `tx.gasprice`,
+  `block.coinbase` or contracts you don't control. Quotes that are a pure function
+  of on-chain state are the fastest for us to verify and list.
+- **Caller-aware pricing.** If your price depends on the caller (allowlists, tiers),
+  price for the `RialtoRouter` address of that chain (see §1). Settlement always
+  comes from that address, and we quote as that caller.
+- **Compact state, visible updates.** Keep the state `getAmountOut` reads small and
+  stable in layout, and update prices through on-chain transactions (for example
+  an updater calling `setPrices(...)`) rather than in ways we can't observe. Emit an
+  event when prices or inventory parameters change; this lets us refresh your
+  quotes within the block.
 - **Gas.** Rialto assigns your leg a gas estimate when ranking routes net-of-gas,
   calibrated from observed on-chain usage (target ≈ p90 + ~10% headroom). Give us a
   realistic gas figure for your `swapExactIn` so we set it correctly — an
@@ -169,7 +193,7 @@ Requirements:
 To list a pair, send us:
 
 - [ ] **Pair contract address** (deployed, verified) implementing `IPropPair`.
-- [ ] **Chain** (today: Arbitrum One, `42161`).
+- [ ] **Chain**: Arbitrum One (`42161`), Robinhood Chain (`4663`), or both.
 - [ ] **`token0()` / `token1()`** addresses and symbols, in that order.
 - [ ] Confirmation that **`swapExactIn` sends output to `to`** and reverts below
       `amountOutMin` / past `deadline`.
@@ -180,6 +204,49 @@ To list a pair, send us:
 We then add the config entry and the owner allowlists, and your liquidity starts
 competing on the next router cycle. We'll quote a few sizes against your pool
 and compare to your expected fills before going live.
+
+---
+
+## 6. Recommended: a registry we can track
+
+Listing pair by pair means a round trip with us every time you add, replace or
+retire a contract. If you expect more than one pair, or plan to redeploy, publish
+a small **registry contract** on each chain instead and send us its address once.
+We follow it on-chain and pick up new deployments automatically. They still go
+through our checks and the per-contract allowlist before they route.
+
+A minimal registry exposes the live set and emits an event on every change:
+
+```solidity
+interface IPropAmmRegistry {
+    /// A contract that settles via `swapExactIn` is now live for `token0`/`token1`.
+    event PairListed(address indexed pair, address indexed token0, address indexed token1);
+    /// A contract is retired; we stop routing to it.
+    event PairDelisted(address indexed pair);
+
+    /// Every currently live pair contract.
+    function pairs() external view returns (address[] memory);
+    /// The tokens a pair trades, in the order `zeroForOne` uses.
+    function tokensOf(address pair) external view returns (address token0, address token1);
+}
+```
+
+Guidelines:
+
+- **One registry per chain**, owned by you, with addresses only changing through
+  the events above.
+- **Delist before you pull liquidity** or upgrade a contract, so we stop routing to
+  it right away (within a block or two).
+- **Keep retired contracts listed as delisted, not self-destructed**, so quotes
+  issued just before the change still fail cleanly instead of reverting
+  unpredictably.
+- **Already have a deployment registry** (one address that lists your live
+  settlement contracts and tokens)? Send us that instead. We can follow an existing
+  layout rather than you deploying a new one.
+
+New contracts added through the registry still need the one-time owner allowlist
+of `(pair, swapExactIn.selector)` on our router. A registry removes the config
+round trip, not that safety check.
 
 ---
 
